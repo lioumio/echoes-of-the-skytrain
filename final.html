@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Echo Skytrain – Lira Prototype (Delicate)</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: radial-gradient(circle at top, #111426 0%, #050510 60%, #020208 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #eee;
+    }
+
+    #wrapper {
+      text-align: center;
+    }
+
+    canvas {
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      box-shadow:
+        0 0 40px rgba(0, 255, 255, 0.18),
+        0 0 120px rgba(255, 160, 220, 0.08);
+      image-rendering: pixelated;
+      background: #000;
+      display: block;
+      margin: 0 auto;
+    }
+
+    #instructions {
+      margin-top: 8px;
+      font-size: 12px;
+      opacity: 0.75;
+      letter-spacing: 0.03em;
+    }
+
+    #instructions b {
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrapper">
+    <canvas id="game" width="960" height="540"></canvas>
+    <div id="instructions">
+      Move: <b>← →</b> or <b>A / D</b> &nbsp;|&nbsp;
+      Jump: <b>Space</b> / <b>W</b> / <b>↑</b> &nbsp;|&nbsp;
+      <span style="opacity:0.9;">Press <b>R</b> after the goal to replay.</span>
+    </div>
+  </div>
+
+  <script>
+    // ================================================================
+    // Echo Skytrain — Delicate 2D side-scrolling platformer prototype
+    // Lira, a young "sound-weaver", gathers echoes to restore color.
+    //
+    // Core systems:
+    //  - Input & player movement (left/right + jump)
+    //  - Simple physics & collisions with platforms
+    //  - Echo collectibles that spawn gentle light bursts
+    //  - Background saturation & brightness increase per echo
+    //  - Hazards & checkpoint respawn
+    //  - Poetic text overlays for narrative beats
+    //
+    // Audio (placeholder only):
+    //  - Background: lo-fi, ambient electronic, gentle synth pads,
+    //    soft drum loops, bell-like chimes, moderate tempo.
+    //  - Jump: soft airy whoosh.
+    //  - Echo: delicate chime/sparkle.
+    //  - Checkpoint / Goal: warm, resolving chime.
+    // ================================================================
+
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const WIDTH = canvas.width;
+    const HEIGHT = canvas.height;
+    const levelWidth = 2600;
+
+    // --- Input handling ---
+    const keys = {};
+    let lastJumpPressed = false;
+
+    document.addEventListener("keydown", (e) => {
+      if (["ArrowLeft","ArrowRight","ArrowUp","Space","KeyA","KeyD","KeyW"].includes(e.code)) {
+        e.preventDefault();
+      }
+      keys[e.code] = true;
+
+      if (gameState === "intro") {
+        gameState = "playing";
+        showOverlay("Each echo returns a forgotten hue.", 4.5);
+      }
+
+      if (gameState === "complete" && e.code === "KeyR") {
+        restartGame();
+      }
+    });
+
+    document.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+    });
+
+    // --- Game state ---
+    let gameState = "intro";  // "intro" | "playing" | "complete"
+    let lastTime = 0;
+    let cameraX = 0;
+
+    // --- Player (Lira) ---
+    const player = {
+      x: 0,
+      y: 0,
+      width: 22,
+      height: 36,
+      vx: 0,
+      vy: 0,
+      speed: 220,        // horizontal speed
+      jumpStrength: 580, // jump power
+      onGround: false
+    };
+
+    // --- Platforms (train cars + floating pieces) ---
+    const platforms = [
+      // Starting skytrain
+      { x: 0,   y: 390, width: 210, height: 34, type: "train" },
+      { x: 230, y: 390, width: 210, height: 34, type: "train" },
+      { x: 460, y: 390, width: 210, height: 34, type: "train" },
+      { x: 690, y: 390, width: 210, height: 34, type: "train" },
+
+      // Floating path
+      { x: 930,  y: 328, width: 150, height: 18, type: "platform" },
+      { x: 1120, y: 290, width: 140, height: 18, type: "platform" },
+      { x: 1330, y: 338, width: 150, height: 18, type: "platform" },
+
+      // Mid train
+      { x: 1570, y: 370, width: 220, height: 34, type: "train" },
+      { x: 1830, y: 370, width: 220, height: 34, type: "train" },
+
+      // Final
+      { x: 2120, y: 330, width: 150, height: 18, type: "platform" },
+      { x: 2330, y: 292, width: 210, height: 34, type: "train" }
+    ];
+
+    // --- Echo collectibles ---
+    const echoes = [
+      { x: 270,  y: 352, radius: 9, collected: false },
+      { x: 520,  y: 352, radius: 9, collected: false },
+      { x: 960,  y: 292, radius: 9, collected: false },
+      { x: 1140, y: 252, radius: 9, collected: false },
+      { x: 1620, y: 332, radius: 9, collected: false },
+      { x: 2160, y: 292, radius: 9, collected: false }
+    ];
+    const totalEchoes = echoes.length;
+    let echoesCollected = 0;
+
+    // --- Hazards (glitch areas) ---
+    const glitches = [
+      { x: 1265, y: 368, width: 70, height: 80 }
+    ];
+
+    // --- Checkpoints ---
+    const checkpoints = [
+      { x: 1640, y: 308, width: 34, height: 80, activated: false }
+    ];
+
+    let spawnPoint = { x: 80, y: 0 };
+
+    // --- Goal door ---
+    const goal = {
+      x: 2440,
+      y: 188,
+      width: 56,
+      height: 110
+    };
+
+    // --- Background mood control ---
+    // Starts muted; gently saturates as echoes are collected.
+    let colorProgress = 0.06; // 0 ~ almost colorless, 1 ~ rich
+
+    // --- Clouds for watercolor-ish sky ---
+    const clouds = [];
+    function createClouds() {
+      for (let i = 0; i < 26; i++) {
+        clouds.push({
+          x: Math.random() * levelWidth * 1.2 - levelWidth * 0.1,
+          y: Math.random() * 230 + 10,
+          radius: 90 + Math.random() * 120,
+          parallax: 0.15 + Math.random() * 0.25
+        });
+      }
+    }
+
+    // --- Narrative overlay ---
+    const overlay = { text: "", timer: 0, duration: 0 };
+    let firstEchoMessageShown = false;
+    let completionMessageShown = false;
+
+    function showOverlay(text, duration) {
+      overlay.text = text;
+      overlay.timer = duration || 4;
+      overlay.duration = duration || 4;
+    }
+
+    // --- Echo particles (delicate light dust) ---
+    const particles = [];
+
+    function spawnEchoBurst(x, y) {
+      for (let i = 0; i < 16; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 60 + Math.random() * 90;
+        particles.push({
+          x: x,
+          y: y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed * 0.7,
+          life: 0,
+          maxLife: 1.2 + Math.random() * 0.3
+        });
+      }
+    }
+
+    function updateParticles(dt) {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.life += dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 80 * dt; // gentle drift
+
+        if (p.life > p.maxLife) {
+          particles.splice(i, 1);
+        }
+      }
+    }
+
+    function drawParticles() {
+      for (const p of particles) {
+        const screenX = p.x - cameraX;
+        const screenY = p.y;
+        if (screenX < -30 || screenX > WIDTH + 30) continue;
+
+        const t = p.life / p.maxLife;
+        const radius = 1.5 + (1 - t) * 2;
+        const alpha = (1 - t) * 0.9;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = "rgba(190, 255, 255, 1)";
+        ctx.beginPath();
+        ctx.arc(screenX, screenY, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // --- Sound placeholders ---
+    function playJumpSound() { /* airy whoosh placeholder */ }
+    function playEchoSound() { /* subtle chime/sparkle placeholder */ }
+    function playCheckpointSound() { /* warm chime placeholder */ }
+
+    // --- Basic rect collision helper ---
+    function rectsOverlap(a, b) {
+      return (
+        a.x < b.x + b.width &&
+        a.x + a.width > b.x &&
+        a.y < b.y + b.height &&
+        a.y + a.height > b.y
+      );
+    }
+
+    // --- Echo collection & color progression ---
+    function onEchoCollected(echo) {
+      echo.collected = true;
+      echoesCollected++;
+      const ratio = echoesCollected / totalEchoes;
+      // cap slightly under 1 so the world never feels over-saturated
+      colorProgress = 0.06 + 0.88 * ratio;
+      spawnEchoBurst(echo.x, echo.y);
+      playEchoSound();
+
+      if (!firstEchoMessageShown) {
+        showOverlay("Each echo returns a forgotten hue.", 4.5);
+        firstEchoMessageShown = true;
+      }
+    }
+
+    function checkEchoCollisions() {
+      const cx = player.x + player.width / 2;
+      const cy = player.y + player.height / 2;
+
+      for (const e of echoes) {
+        if (e.collected) continue;
+        const dx = Math.abs(e.x - cx);
+        const dy = Math.abs(e.y - cy);
+        const halfW = player.width / 2;
+        const halfH = player.height / 2;
+
+        if (dx < halfW + e.radius && dy < halfH + e.radius) {
+          onEchoCollected(e);
+        }
+      }
+    }
+
+    // --- Checkpoints & respawn ---
+    function checkCheckpoints() {
+      for (const c of checkpoints) {
+        if (!c.activated) {
+          const rect = { x: c.x, y: c.y, width: c.width, height: c.height };
+          if (rectsOverlap(player, rect)) {
+            c.activated = true;
+            spawnPoint.x = c.x;
+            spawnPoint.y = c.y - player.height;
+            playCheckpointSound();
+            showOverlay("Even broken tracks remember the way home.", 4);
+            spawnEchoBurst(c.x + c.width / 2, c.y + c.height * 0.15);
+          }
+        }
+      }
+    }
+
+    function respawnPlayer() {
+      player.x = spawnPoint.x;
+      player.y = spawnPoint.y;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = false;
+      showOverlay("The echo waits. Breathe, then try again.", 3.2);
+    }
+
+    function checkHazards() {
+      if (player.y > HEIGHT + 320) {
+        respawnPlayer();
+        return;
+      }
+      for (const g of glitches) {
+        const rect = { x: g.x, y: g.y, width: g.width, height: g.height };
+        if (rectsOverlap(player, rect)) {
+          respawnPlayer();
+          return;
+        }
+      }
+    }
+
+    // --- Goal / completion ---
+    function checkGoal() {
+      if (gameState === "complete") return;
+      if (rectsOverlap(player, goal)) {
+        gameState = "complete";
+        if (!completionMessageShown) {
+          showOverlay("The sky hums softly: not healed, but listening.", 6);
+          completionMessageShown = true;
+        }
+      }
+    }
+
+    // --- Camera follow ---
+    function updateCamera() {
+      const target = player.x + player.width / 2 - WIDTH / 2;
+      const clamped = Math.max(0, Math.min(levelWidth - WIDTH, target));
+      const smooth = 0.08;
+      cameraX += (clamped - cameraX) * smooth;
+    }
+
+    // --- Player movement, physics & platform collisions ---
+    function updatePlayer(dt) {
+      const left = keys["ArrowLeft"] || keys["KeyA"];
+      const right = keys["ArrowRight"] || keys["KeyD"];
+      let dir = 0;
+      if (left) dir -= 1;
+      if (right) dir += 1;
+      player.vx = dir * player.speed;
+
+      const jumpPressed = keys["Space"] || keys["ArrowUp"] || keys["KeyW"];
+      if (jumpPressed && !lastJumpPressed && player.onGround) {
+        player.vy = -player.jumpStrength;
+        player.onGround = false;
+        playJumpSound();
+      }
+      lastJumpPressed = jumpPressed;
+
+      const GRAVITY = 1800;
+      player.vy += GRAVITY * dt;
+
+      const prevY = player.y;
+      player.x += player.vx * dt;
+      player.y += player.vy * dt;
+
+      if (player.x < 0) player.x = 0;
+      if (player.x + player.width > levelWidth) {
+        player.x = levelWidth - player.width;
+      }
+
+      let grounded = false;
+      for (const p of platforms) {
+        const intersects =
+          player.x < p.x + p.width &&
+          player.x + player.width > p.x &&
+          player.y < p.y + p.height &&
+          player.y + player.height > p.y;
+
+        if (intersects) {
+          const platTop = p.y;
+          const platBottom = p.y + p.height;
+          const prevBottom = prevY + player.height;
+
+          // Land on top
+          if (prevBottom <= platTop && player.y + player.height >= platTop) {
+            player.y = platTop - player.height;
+            player.vy = 0;
+            grounded = true;
+          }
+          // Hit underside
+          else if (prevY >= platBottom && player.y <= platBottom) {
+            player.y = platBottom;
+            if (player.vy < 0) player.vy = 0;
+          }
+        }
+      }
+
+      player.onGround = grounded;
+    }
+
+    // --- Background (watercolor sky + ruins) ---
+    function drawBackground() {
+      const sat = 22 + 50 * colorProgress;
+      const gradient = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+      gradient.addColorStop(0, `hsl(220, ${sat}%, ${9 + 8 * colorProgress}%)`);   // indigo
+      gradient.addColorStop(0.45, `hsl(205, ${sat}%, ${17 + 9 * colorProgress}%)`); // teal
+      gradient.addColorStop(1, `hsl(185, ${sat}%, ${24 + 10 * colorProgress}%)`);   // soft cyan
+
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+      // Soft watercolor clouds
+      ctx.save();
+      ctx.globalAlpha = 0.2 + 0.25 * colorProgress;
+      for (const c of clouds) {
+        const screenX = c.x - cameraX * c.parallax;
+        const screenY = c.y;
+        if (screenX + c.radius < -80 || screenX - c.radius > WIDTH + 80) continue;
+
+        const r = c.radius;
+        const cloudGrad = ctx.createRadialGradient(
+          screenX, screenY, 0,
+          screenX, screenY, r
+        );
+        cloudGrad.addColorStop(0, `rgba(255, 255, 255, 0.85)`);
+        cloudGrad.addColorStop(0.75, `rgba(255, 255, 255, 0.1)`);
+        cloudGrad.addColorStop(1, `rgba(255, 255, 255, 0)`);
+        ctx.fillStyle = cloudGrad;
+        ctx.beginPath();
+        ctx.arc(screenX, screenY, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Distant floating ruins
+      ctx.save();
+      const baseHue = 215;
+      const citySat = 30 + 30 * colorProgress;
+      const cityLight = 8 + 11 * colorProgress;
+      ctx.fillStyle = `hsl(${baseHue}, ${citySat}%, ${cityLight}%)`;
+
+      const segmentWidth = 220;
+      for (let i = -2; i < 14; i++) {
+        const worldX = i * segmentWidth;
+        const screenX = worldX - cameraX * 0.7;
+        if (screenX + segmentWidth < -100 || screenX > WIDTH + 100) continue;
+
+        const buildingHeight = 70 + ((i * 77) % 100);
+        const gap = 30 + ((i * 43) % 40); // little breaks between pillars
+        ctx.fillRect(
+          screenX + 14,
+          HEIGHT - 120 - buildingHeight,
+          segmentWidth - gap,
+          buildingHeight
+        );
+      }
+      ctx.restore();
+
+      // Vignette for softness
+      ctx.save();
+      const vignette = ctx.createRadialGradient(
+        WIDTH / 2, HEIGHT / 2, WIDTH * 0.1,
+        WIDTH / 2, HEIGHT / 2, WIDTH * 0.75
+      );
+      vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+      vignette.addColorStop(1, "rgba(0, 0, 0, 0.5)");
+      ctx.fillStyle = vignette;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.restore();
+
+      // Early-game wash-out overlay
+      const washAlpha = 0.4 * (1 - colorProgress);
+      if (washAlpha > 0.01) {
+        ctx.save();
+        ctx.fillStyle = `rgba(240, 240, 255, ${washAlpha})`;
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.restore();
+      }
+    }
+
+    // --- Platforms & skytrain drawing ---
+    function drawPlatforms() {
+      for (const p of platforms) {
+        const screenX = Math.round(p.x - cameraX);
+        const screenY = Math.round(p.y);
+        if (screenX + p.width < -60 || screenX > WIDTH + 60) continue;
+
+        ctx.save();
+        if (p.type === "train") {
+          const sat = 30 + 28 * colorProgress;
+          const light = 18 + 8 * colorProgress;
+          ctx.fillStyle = `hsl(200, ${sat}%, ${light}%)`;
+          ctx.fillRect(screenX, screenY, p.width, p.height);
+
+          // Roof line
+          ctx.fillStyle = `rgba(255, 255, 255, ${0.06 + 0.18 * colorProgress})`;
+          ctx.fillRect(screenX, screenY, p.width, 3);
+
+          // Windows band
+          ctx.fillStyle = `rgba(0, 0, 0, 0.35)`;
+          ctx.fillRect(screenX + 10, screenY + 8, p.width - 20, 8);
+
+          // Subtle cyan glow undercarriage
+          ctx.fillStyle = `rgba(120, 255, 255, ${0.10 + 0.3 * colorProgress})`;
+          ctx.fillRect(screenX, screenY + p.height - 3, p.width, 3);
+        } else {
+          const sat = 32 + 40 * colorProgress;
+          const light = 32 + 9 * colorProgress;
+          ctx.fillStyle = `hsl(165, ${sat}%, ${light}%)`;
+          ctx.fillRect(screenX, screenY, p.width, p.height);
+
+          // Top highlight
+          ctx.fillStyle = `rgba(255, 190, 230, ${0.10 + 0.32 * colorProgress})`;
+          ctx.fillRect(screenX, screenY, p.width, 3);
+
+          // Bottom mist
+          ctx.globalAlpha = 0.4 * colorProgress;
+          ctx.fillStyle = "rgba(190, 255, 255, 1)";
+          ctx.fillRect(screenX, screenY + p.height - 2, p.width, 2);
+        }
+        ctx.restore();
+      }
+    }
+
+    // --- Echo drawing ---
+    function drawEchoes() {
+      const t = Date.now() / 520;
+      for (const e of echoes) {
+        if (e.collected) continue;
+        const screenX = e.x - cameraX;
+        const screenY = e.y;
+        if (screenX < -50 || screenX > WIDTH + 50) continue;
+
+        const pulse = 0.4 + 0.6 * Math.sin(t + e.x * 0.012);
+        const radius = e.radius * (1 + 0.3 * pulse);
+
+        ctx.save();
+        const grad = ctx.createRadialGradient(
+          screenX, screenY, 0,
+          screenX, screenY, radius
+        );
+        grad.addColorStop(0, "rgba(255, 255, 255, 1)");
+        grad.addColorStop(0.35, "rgba(190, 255, 255, 0.9)");
+        grad.addColorStop(0.7, "rgba(255, 180, 230, 0.4)");
+        grad.addColorStop(1, "rgba(255, 180, 230, 0)");
+        ctx.globalAlpha = 0.65 + 0.25 * colorProgress;
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(screenX, screenY, radius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // --- Glitch drawing (subtle) ---
+    function drawGlitches() {
+      for (const g of glitches) {
+        const screenX = g.x - cameraX;
+        const screenY = g.y;
+        if (screenX + g.width < -60 || screenX > WIDTH + 60) continue;
+
+        ctx.save();
+        const lines = 10;
+        for (let i = 0; i < lines; i++) {
+          const y = screenY + (g.height / lines) * i;
+          const alpha = 0.12 + 0.08 * (i % 2);
+          ctx.fillStyle = i % 2 === 0
+            ? `rgba(255, 0, 255, ${alpha})`
+            : `rgba(0, 255, 255, ${alpha})`;
+          ctx.fillRect(screenX, y, g.width, g.height / lines * 0.7);
+        }
+        ctx.globalAlpha = 0.35;
+        ctx.fillStyle = "#02020a";
+        ctx.fillRect(screenX, screenY, g.width, g.height);
+        ctx.restore();
+      }
+    }
+
+    // --- Checkpoint drawing (chime-like) ---
+    function drawCheckpoints() {
+      for (const c of checkpoints) {
+        const screenX = c.x - cameraX;
+        const screenY = c.y;
+        if (screenX + c.width < -60 || screenX > WIDTH + 60) continue;
+
+        const centerX = screenX + c.width / 2;
+        const topY = screenY;
+
+        ctx.save();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(190, 255, 255, ${c.activated ? 0.8 : 0.3})`;
+        ctx.beginPath();
+        ctx.moveTo(centerX, topY);
+        ctx.lineTo(centerX, topY + c.height);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(centerX, topY + 10, 6, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = c.activated ? 0.7 : 0.35;
+        ctx.fillStyle = "rgba(255, 180, 230, 1)";
+        ctx.beginPath();
+        ctx.arc(centerX, topY + 10, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // --- Goal door drawing ---
+    function drawGoal() {
+      const screenX = goal.x - cameraX;
+      const screenY = goal.y;
+      if (screenX + goal.width < -60 || screenX > WIDTH + 60) return;
+
+      ctx.save();
+      const grad = ctx.createLinearGradient(
+        screenX, screenY,
+        screenX, screenY + goal.height
+      );
+      grad.addColorStop(0, "hsl(190, 80%, 86%)");
+      grad.addColorStop(1, "hsl(300, 75%, 66%)");
+      ctx.fillStyle = grad;
+      ctx.shadowColor = "rgba(190, 255, 255, 0.9)";
+      ctx.shadowBlur = 18;
+      ctx.fillRect(screenX, screenY, goal.width, goal.height);
+
+      ctx.shadowBlur = 0;
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.8)";
+      ctx.strokeRect(screenX, screenY, goal.width, goal.height);
+
+      // Inner shimmer
+      ctx.globalAlpha = 0.25 + 0.35 * colorProgress;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.fillRect(screenX + 5, screenY + 10, goal.width - 10, goal.height - 20);
+      ctx.restore();
+    }
+
+    // --- Lira drawing ---
+    function drawPlayer() {
+      const screenX = Math.round(player.x - cameraX);
+      const screenY = Math.round(player.y);
+
+      ctx.save();
+      ctx.translate(screenX, screenY);
+
+      // Soft aura
+      const auraRadius = 22;
+      const auraGrad = ctx.createRadialGradient(
+        player.width / 2, player.height / 2, 0,
+        player.width / 2, player.height / 2, auraRadius
+      );
+      auraGrad.addColorStop(0, "rgba(200, 255, 255, 0.9)");
+      auraGrad.addColorStop(1, "rgba(200, 255, 255, 0)");
+      ctx.globalAlpha = 0.45 + 0.18 * Math.sin(Date.now() / 420);
+      ctx.fillStyle = auraGrad;
+      ctx.beginPath();
+      ctx.arc(player.width / 2, player.height / 2, auraRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Cloak
+      ctx.fillStyle = "hsl(210, 30%, 88%)";
+      ctx.fillRect(7, 13, 10, 20);
+
+      // Head / hair
+      ctx.fillStyle = "hsl(300, 35%, 74%)";
+      ctx.fillRect(7, 2, 10, 11);
+
+      // Boots
+      ctx.fillStyle = "hsl(220, 25%, 40%)";
+      ctx.fillRect(7, 32, 4, 4);
+      ctx.fillRect(13, 32, 4, 4);
+
+      // Scarf (neon cyan ribbon)
+      ctx.fillStyle = "hsl(180, 80%, 72%)";
+      ctx.fillRect(5, 13, 12, 3);
+      ctx.fillRect(5, 16, 3, 7);
+
+      ctx.restore();
+    }
+
+    // --- HUD ---
+    function drawUI() {
+      ctx.save();
+      ctx.textBaseline = "top";
+
+      // Echo counter, top-left, light and small
+      ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
+      ctx.fillRect(14, 14, 190, 40);
+
+      ctx.fillStyle = "#f5f5ff";
+      ctx.font = '15px system-ui, sans-serif';
+      ctx.textAlign = "left";
+      ctx.fillText(`Echoes: ${echoesCollected} / ${totalEchoes}`, 22, 20);
+
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+      if (gameState === "intro") {
+        ctx.fillText("Move: ← → / A D   Jump: Space / W / ↑", 22, 36);
+      } else if (gameState === "complete") {
+        ctx.fillText("Level complete • Press R to return to the start", 22, 36);
+      }
+
+      ctx.restore();
+    }
+
+    // --- Poetic overlay drawing ---
+    function drawOverlayText() {
+      if (overlay.timer <= 0 || !overlay.text) return;
+
+      const t = overlay.timer;
+      const total = overlay.duration;
+      const fadeSpan = Math.min(1.2, total * 0.4);
+      let alpha = 1;
+
+      // Fade in at start
+      if (t > total - fadeSpan) {
+        alpha = 1 - (t - (total - fadeSpan)) / fadeSpan;
+      }
+      // Fade out at end
+      if (t < fadeSpan) {
+        alpha = Math.min(alpha, t / fadeSpan);
+      }
+
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.95;
+
+      const boxWidth = WIDTH * 0.8;
+      const boxHeight = 70;
+      const boxX = (WIDTH - boxWidth) / 2;
+      const boxY = HEIGHT * 0.15;
+
+      ctx.fillStyle = "rgba(5, 10, 22, 0.7)";
+      ctx.fillRect(boxX, boxY, boxWidth, boxHeight);
+
+      ctx.strokeStyle = "rgba(200, 255, 255, 0.25)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxWidth - 1, boxHeight - 1);
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = '22px "Georgia", "Times New Roman", serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(overlay.text, WIDTH / 2, boxY + boxHeight / 2);
+
+      ctx.restore();
+    }
+
+    // --- Main update & render ---
+    function update(dt) {
+      if (overlay.timer > 0) {
+        overlay.timer -= dt;
+        if (overlay.timer < 0) overlay.timer = 0;
+      }
+
+      updateParticles(dt);
+
+      if (gameState === "complete") {
+        updateCamera();
+        return;
+      }
+
+      // Movement & collisions
+      updatePlayer(dt);
+      checkEchoCollisions();
+      checkHazards();
+      checkCheckpoints();
+      checkGoal();
+      updateCamera();
+    }
+
+    function render() {
+      drawBackground();
+      drawPlatforms();
+      drawGlitches();
+      drawCheckpoints();
+      drawGoal();
+      drawEchoes();
+      drawPlayer();
+      drawParticles();
+      drawUI();
+      drawOverlayText();
+    }
+
+    function gameLoop(timestamp) {
+      if (!lastTime) lastTime = timestamp;
+      const dt = Math.min((timestamp - lastTime) / 1000, 0.033);
+      lastTime = timestamp;
+
+      update(dt);
+      render();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // --- Initialization & restart ---
+    function setInitialSpawn() {
+      const base = platforms[0];
+      spawnPoint.x = base.x + 48;
+      spawnPoint.y = base.y - player.height - 1;
+      respawnPlayer(); // sets player & shows a small overlay
+    }
+
+    function restartGame() {
+      echoes.forEach(e => e.collected = false);
+      echoesCollected = 0;
+      colorProgress = 0.06;
+
+      checkpoints.forEach(c => c.activated = false);
+
+      firstEchoMessageShown = false;
+      completionMessageShown = false;
+      gameState = "playing";
+      setInitialSpawn();
+      showOverlay("The sky forgot its songs. Lira did not.", 5.5);
+    }
+
+    function init() {
+      createClouds();
+      setInitialSpawn();
+
+      // Override the respawn overlay to feel more like a beginning line
+      overlay.text = "The sky forgot its songs. Lira did not.";
+      overlay.timer = 5.5;
+      overlay.duration = 5.5;
+
+      requestAnimationFrame(gameLoop);
+    }
+
+    init();
+  </script>
+</body>
+</html>
